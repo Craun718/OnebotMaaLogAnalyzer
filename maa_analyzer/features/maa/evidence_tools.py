@@ -2,20 +2,24 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
 import shutil
 import signal
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
+from weakref import WeakValueDictionary
 
 from .agent_extensions import AgentTool, AgentToolContext
 
 _MAX_CLI_OUTPUT = 1024 * 1024
 _MAX_REPORT_BYTES = 64 * 1024 * 1024
 _MAX_RESULT_CHARS = 12_000
+_PROCESS_SLOTS: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakValueDictionary()
 
 _INSPECT_FIELDS = {
     "from": {"type": "string", "description": "ISO 8601 起始时间（可省略）"},
@@ -31,6 +35,14 @@ _QUERY_FIELDS = {
 
 class EvidenceToolError(RuntimeError):
     """Failure with a message safe to return to the model."""
+
+
+@dataclass
+class _Report:
+    path: Path
+    summary: str
+    ids: dict[str, str]
+    native_ids: dict[str, str]
 
 
 def _command_for(executable: str) -> tuple[str, ...]:
@@ -91,7 +103,6 @@ class MaaEvidenceCLI:
 
     def __init__(self, command: tuple[str, ...]):
         self.command = command
-        self._slot = asyncio.Semaphore(1)
 
     @classmethod
     async def probe(cls, executable: str) -> tuple[MaaEvidenceCLI, str]:
@@ -104,7 +115,9 @@ class MaaEvidenceCLI:
         return cli, version
 
     async def run(self, *arguments: str) -> bytes:
-        async with self._slot:
+        loop = asyncio.get_running_loop()
+        slot = _PROCESS_SLOTS.setdefault(loop, asyncio.Semaphore(1))
+        async with slot:
             environment = dict(os.environ, MAA_EVIDENCE_AUTO_UPDATE="0", MAA_EVIDENCE_TELEMETRY="0")
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(
                 *self.command, *arguments, env=environment,
@@ -204,8 +217,8 @@ class _EvidenceTurn:
         self.context = context
         self.directory: Path | None = None
         self.root: Path | None = None
-        self.reports: dict[tuple[str, str], tuple[Path, str]] = {}
-        self.latest: Path | None = None
+        self.reports: dict[tuple[str, str], _Report] = {}
+        self.latest: _Report | None = None
         self.report_bytes = 0
 
     async def inspect(self, arguments: dict) -> str:
@@ -222,8 +235,8 @@ class _EvidenceTurn:
         start, end = (_time_arg(arguments, name) for name in ("from", "to"))
         key = (start, end)
         if key in self.reports:
-            self.latest, result = self.reports[key]
-            return result
+            self.latest = self.reports[key]
+            return self.latest.summary
 
         log_tools = self.context.log_tools
         root = await log_tools.ensure_extracted() if log_tools is not None else None
@@ -246,6 +259,14 @@ class _EvidenceTurn:
             size = report.stat().st_size
             if not size or self.report_bytes + size > _MAX_REPORT_BYTES:
                 raise EvidenceToolError("MaaEvidenceKit 报告为空或超过本轮大小上限，请缩小时间范围。")
+            # Close the reader before the resource stack removes its temp directory,
+            # including cancellation on Windows.
+            index = asyncio.create_task(asyncio.to_thread(self._evidence_ids, report))
+            try:
+                ids = await asyncio.shield(index)
+            except asyncio.CancelledError:
+                await asyncio.gather(index, return_exceptions=True)
+                raise
             result = self._model_result({
                 field: summary[field]
                 for field in (
@@ -253,10 +274,10 @@ class _EvidenceTurn:
                     "notableEvidence", "completeness",
                 )
                 if field in summary
-            })
+            }, ids)
             self.report_bytes += size
-            self.latest = report
-            self.reports[key] = (report, result)
+            self.latest = _Report(report, result, ids, {stable: native for native, stable in ids.items()})
+            self.reports[key] = self.latest
             return result
         finally:
             if key not in self.reports:
@@ -272,24 +293,27 @@ class _EvidenceTurn:
             if evidence_id:
                 if len(arguments) != 1:
                     raise EvidenceToolError("证据 ID 与筛选条件须分开查询。")
+                native_id = self.latest.native_ids.get(evidence_id, evidence_id)
+                if native_id not in self.latest.ids:
+                    raise EvidenceToolError("当前报告没有这个证据 ID，请按任务或节点检索。")
                 output = await self.cli.run(
-                    "view", "--input", str(self.latest), "--evidence-id", evidence_id, "--format", "json",
+                    "view", "--input", str(self.latest.path), "--evidence-id", native_id, "--format", "json",
                 )
                 item = _read_object(output)
-                if item.get("id") != evidence_id:
+                if item.get("id") != native_id:
                     raise EvidenceToolError("MaaEvidenceKit 未返回请求的证据。")
-                return self._model_result(item)
+                return self._model_result(item, self.latest.ids)
 
             limit = arguments.get("limit", 10)
             if type(limit) is not int or not 1 <= limit <= 20:
                 raise EvidenceToolError("limit 必须是 1 到 20 的整数。")
-            filters = []
+            filters: list[str] = []
             for name in _QUERY_FILTERS:
                 value = _text_arg(arguments, name)
                 if value:
                     filters.extend((f"--{name}", value))
             output = await self.cli.run(
-                "search", "--input", str(self.latest), "--format", "json", "--limit", str(limit), *filters,
+                "search", "--input", str(self.latest.path), "--format", "json", "--limit", str(limit), *filters,
             )
             result = _read_object(output)
             if result.get("schemaVersion") != "maa-evidence-search/v1":
@@ -297,12 +321,33 @@ class _EvidenceTurn:
             return self._model_result({
                 key: result[key] for key in ("totalMatches", "returned", "truncated", "evidence")
                 if key in result
-            })
+            }, self.latest.ids)
         except EvidenceToolError as exc:
             return str(exc)
 
-    def _model_result(self, result: dict) -> str:
-        sanitized = self._relative_values(result)
+    def _evidence_ids(self, report: Path) -> dict[str, str]:
+        data = _read_object(report.read_bytes())
+        evidence = data.get("evidence")
+        if data.get("schemaVersion") != "maa-evidence/v1" or not isinstance(evidence, list):
+            raise EvidenceToolError("MaaEvidenceKit 未返回兼容的运行证据报告。")
+        ids: dict[str, str] = {}
+        occurrences: dict[str, int] = {}
+        for item in evidence:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                raise EvidenceToolError("MaaEvidenceKit 证据缺少 ID。")
+            # The upstream ID includes absolute paths in the evidence data.
+            # A portable locator survives the staging-to-history directory move.
+            identity = self._relative_values({
+                field: item.get(field) for field in ("kind", "summary", "source")
+            })
+            digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20]
+            occurrence = occurrences.get(digest, 0) + 1
+            occurrences[digest] = occurrence
+            ids[item["id"]] = f"mek-{digest}" + (f"-{occurrence}" if occurrence > 1 else "")
+        return ids
+
+    def _model_result(self, result: dict, ids: dict[str, str]) -> str:
+        sanitized = self._relative_values(result, ids=ids)
         assert isinstance(sanitized, dict)
         text = json.dumps(sanitized, ensure_ascii=False)
         if len(text) <= _MAX_RESULT_CHARS:
@@ -321,12 +366,16 @@ class _EvidenceTurn:
             return text
         raise EvidenceToolError("证据结果超过单次返回上限，请按证据 ID 查询或缩小范围。")
 
-    def _relative_values(self, value: object, field: str = "") -> object:
+    def _relative_values(
+        self, value: object, field: str = "", ids: dict[str, str] | None = None,
+    ) -> object:
         if isinstance(value, dict):
-            return {key: self._relative_values(item, key) for key, item in value.items()}
+            return {key: self._relative_values(item, key, ids) for key, item in value.items()}
         if isinstance(value, list):
-            return [self._relative_values(item, field) for item in value]
+            return [self._relative_values(item, field, ids) for item in value]
         if isinstance(value, str):
+            if ids is not None and value in ids:
+                return ids[value]
             for directory in (self.root, self.directory):
                 if directory is not None:
                     for prefix in {str(directory), directory.as_posix()}:

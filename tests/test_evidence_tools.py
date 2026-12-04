@@ -40,7 +40,7 @@ elif args[:2] == ['mla', 'inspect']:
     evidence = {'id': 'evidence-1', 'kind': 'mla.failure', 'source': {
         'path': str(root / 'sub' / 'maafw.log'), 'line': 7, 'timestamp': '2026-01-01T01:01:01',
     }}
-    output.write_text(json.dumps(evidence))
+    output.write_text(json.dumps({"schemaVersion": "maa-evidence/v1", "evidence": [evidence]}))
     if '--from' in args:
         if args[args.index('--from') + 1].startswith('2025-'):
             print('bad json')
@@ -51,7 +51,7 @@ elif args[:2] == ['mla', 'inspect']:
         'missingEvidence': [{'code': 'sample_gap', 'path': str(root)}],
     }))
 elif args[0] in ('search', 'view'):
-    evidence = json.loads(Path(args[args.index('--input') + 1]).read_text())
+    evidence = json.loads(Path(args[args.index('--input') + 1]).read_text())['evidence'][0]
     if args[0] == 'search':
         assert args[args.index('--task') + 1] == 'Start & Stop'
         assert args[args.index('--limit') + 1] == '2'
@@ -75,7 +75,9 @@ def _make_zip(path: Path, contents: str, name: str = "sub/maafw.log") -> Path:
 
 class EvidenceToolTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        scratch = Path(directory.name)
         script = scratch / "fake_mek.py"
         script.write_text(_FAKE_CLI, encoding="utf-8")
         self.cli = MaaEvidenceCLI((sys.executable, str(script)))
@@ -101,8 +103,10 @@ class EvidenceToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((turn.directory / "calls").read_text().count("inspect"), 3)
             self.assertIn("无效", await query.invoke({"task": "--input"}))
             result = json.loads(await query.invoke({"task": "Start & Stop", "limit": 2}))
-            self.assertEqual(result["evidence"][0]["id"], "evidence-1")
-            result = json.loads(await query.invoke({"evidence_id": "evidence-1"}))
+            evidence_id = data["notableEvidence"][0]["id"]
+            self.assertTrue(evidence_id.startswith("mek-"))
+            self.assertEqual(result["evidence"][0]["id"], evidence_id)
+            result = json.loads(await query.invoke({"evidence_id": evidence_id}))
             self.assertEqual(result["source"]["line"], 7)
             report_root, logs_root = turn.directory, logs.extract_dir
         self.assertFalse(report_root.exists())

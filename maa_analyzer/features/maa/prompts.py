@@ -95,7 +95,8 @@ _COMMON_TAIL = """
 def build_tool_hint(tool_names: list[str]) -> str:
     """按本次实际开放的工具生成说明。没有开放的工具不会出现在清单里。"""
     names = [name for name in dict.fromkeys(tool_names or []) if name in TOOL_REGISTRY]
-    if not names:
+    has_evidence = {"maa_evidence_inspect", "maa_evidence_query"}.issubset(tool_names)
+    if not names and not has_evidence:
         return ""
 
     repo_tools = [n for n in names if not n.startswith("log_")]
@@ -119,7 +120,13 @@ def build_tool_hint(tool_names: list[str]) -> str:
 
     lines.append("")
     lines.append("工作方式：")
-    if "log_search" in names:
+    if has_evidence:
+        lines.append(
+            "1. MaaFramework 运行问题先用 maa_evidence_inspect；引用追问需要证据 ID 时，"
+            "本轮重新提取再用 maa_evidence_query。结合证据 ID、相对路径和行号说明发现。"
+            "证据不足或涉及 GUI、自定义日志时，继续用 log_search 和 log_read_file。"
+        )
+    elif "log_search" in names:
         lines.append("1. 日志：先 log_list_files 看结构，再 log_search 定位错误，最后 log_read_file 读上下文。")
     if "search_repo" in names:
         lines.append("2. 代码：先用 search_repo 定位日志中涉及的节点名，不要盲目遍历目录。")

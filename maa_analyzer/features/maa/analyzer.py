@@ -2995,16 +2995,20 @@ class MaaAnalyzer:
 
         if self._tool_provider is not None:
             try:
-                candidates = self._tool_provider.tools(context)
+                candidates = tuple(self._tool_provider.tools(context))
             except Exception:
                 logger.warning("[%s] 诊断工具提供者不可用", context.phase)
                 candidates = ()
             for tool in candidates:
                 if (
-                    not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool.name)
+                    not isinstance(tool, AgentTool)
+                    or not isinstance(tool.name, str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool.name)
                     or tool.name in reserved or tool.name.startswith("log_")
                     or tool.name in extensions
                     or not callable(tool.invoke)
+                    or not isinstance(tool.description, str)
+                    or not isinstance(tool.parameters, dict)
                     or tool.parameters.get("type") != "object"
                 ):
                     logger.warning("[%s] 跳过无效或重名的诊断工具", context.phase)
@@ -3018,7 +3022,7 @@ class MaaAnalyzer:
                 extensions[tool.name] = tool
                 tools.append(definition)
 
-        prompt = self._system_prompt(settings, project) + build_tool_hint(names)
+        prompt = self._system_prompt(settings, project) + build_tool_hint(names + list(extensions))
         if self._skill_provider is not None:
             try:
                 instructions = self._skill_provider.instructions(context.config_name, context.phase)
