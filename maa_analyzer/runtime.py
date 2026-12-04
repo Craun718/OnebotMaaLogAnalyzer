@@ -11,6 +11,7 @@ from .core.ai_usage import UsageStore
 from .core.data_manager import DataManager
 from .core.llm_pool import LLMPool
 from .core.service import MaaService
+from .features.maa.agent_extensions import SkillProvider, ToolProvider
 from .features.maa.analyzer import MaaAnalyzer
 from .features.maa.followup import FollowupStore
 from .features.maa.history import HistoryStore
@@ -39,6 +40,8 @@ class MaaWorkflowRuntime:
         background_services: bool = True,
         restart_callback: Callable[[], None] | None = None,
         config_path: str | Path | None = None,
+        skill_provider: SkillProvider | None = None,
+        tool_provider: ToolProvider | None = None,
     ):
         errors = validate_common_config(cfg)
         if errors:
@@ -52,6 +55,8 @@ class MaaWorkflowRuntime:
             else Path(__file__).resolve().parent.parent / "templates"
         )
         self._provided_llm = llm
+        self._skill_provider = skill_provider
+        self._tool_provider = tool_provider
         self.owns_port = bool(owns_port)
         self.owns_llm = bool(owns_llm)
         self.background_services = bool(background_services)
@@ -126,6 +131,8 @@ class MaaWorkflowRuntime:
                 self.llm,
                 history=self.history,
                 template_root=self.template_root,
+                skill_provider=self._skill_provider,
+                tool_provider=self._tool_provider,
             )
             self.followup = FollowupStore(history=self.history)
             self.watcher = LogWatcher(
