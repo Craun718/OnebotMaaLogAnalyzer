@@ -37,8 +37,10 @@ elif args[:2] == ['mla', 'inspect']:
     output = Path(args[args.index('--output') + 1])
     output.with_name('calls').open('a').write('inspect\\n')
     output.write_text('{}')
+    # Exercise both separator styles even when the test runs on POSIX.
+    locator = root.as_posix() + ('/sub/maafw.log' if '--from' in args else '/sub\\\\maafw.log')
     evidence = {'id': 'evidence-1', 'kind': 'mla.failure', 'source': {
-        'path': str(root / 'sub' / 'maafw.log'), 'line': 7, 'timestamp': '2026-01-01T01:01:01',
+        'path': locator, 'line': 7, 'timestamp': '2026-01-01T01:01:01',
     }}
     output.write_text(json.dumps({"schemaVersion": "maa-evidence/v1", "evidence": [evidence]}))
     if '--from' in args:
@@ -107,6 +109,7 @@ class EvidenceToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(evidence_id.startswith("mek-"))
             self.assertEqual(result["evidence"][0]["id"], evidence_id)
             result = json.loads(await query.invoke({"evidence_id": evidence_id}))
+            self.assertEqual(result["source"]["path"], "sub/maafw.log")
             self.assertEqual(result["source"]["line"], 7)
             report_root, logs_root = turn.directory, logs.extract_dir
         self.assertFalse(report_root.exists())

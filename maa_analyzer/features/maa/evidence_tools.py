@@ -380,8 +380,8 @@ class _EvidenceTurn:
                 if directory is not None:
                     for prefix in {str(directory), directory.as_posix()}:
                         value = value.replace(prefix + "/", "").replace(prefix + "\\", "").replace(prefix, ".")
-            if field in {"path", "file", "relativePath"} and (
-                Path(value).is_absolute() or PureWindowsPath(value).drive
-            ):
-                return "[路径已隐藏]"
+            if field in {"path", "file", "relativePath"}:
+                value = value.replace("\\", "/")
+                if value.startswith("/") or PureWindowsPath(value).drive:
+                    return "[路径已隐藏]"
         return value
