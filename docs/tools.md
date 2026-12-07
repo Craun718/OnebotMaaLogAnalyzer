@@ -122,6 +122,14 @@ maa-evidence --version
 | `maa_evidence_inspect` | 从当前日志包提取 MaaFramework 运行证据，可用 `from`、`to` 限定时间，返回统计、关键证据 ID 和缺失信息 |
 | `maa_evidence_query` | 按证据 ID 查看详情，或按证据类型、任务、节点检索当前轮生成的报告 |
 
-报告保存在机器人管理的临时目录，一轮结束即清理。引用追问从当前归档日志重新提取，再用回复里的 `mek-…` 证据 ID 查询。机器人根据日志相对路径和证据位置生成该 ID，因此归档移动目录后仍可引用。原文按报告中的相对路径和行号用 `log_read_file` 读取。GUI 和自定义日志仍用 `log_search` 检索。工具运行关闭自动更新，一个服务进程内的 CLI 调用排队执行。
+报告保存在机器人管理的临时目录，一轮结束即清理。引用追问从当前归档日志重新提取，再用回复里的 `mek-…` 证据 ID 查询。工具运行关闭自动更新，同一运行时的 CLI 调用排队执行。
+
+证据文件路径统一使用日志包内的相对路径和 `/` 分隔符。Windows 返回的 `sub\maafw.log` 会显示为 `sub/maafw.log`，可直接作为 `log_read_file` 的 `path`。例如，查询结果给出 `source.path = "sub/maafw.log"`、`source.line = 7` 时，可用以下参数读取附近原文。
+
+```json
+{"path": "sub/maafw.log", "start_line": 5, "end_line": 9}
+```
+
+机器人用规范化后的证据位置生成 `mek-…` ID。同一条证据的路径只改变分隔符时，ID 保持一致。日志目录移入归档后也可以继续引用。GUI 和自定义日志可用 `log_search` 检索。
 
 Python 集成可在构造 `MaaWorkflowRuntime` 或 `MaaAnalyzer` 时传入 `skill_provider` 和 `tool_provider`。接口定义在 `maa_analyzer.features.maa.agent_extensions`。显式传入的工具提供者优先于由全局配置创建的供应者。
