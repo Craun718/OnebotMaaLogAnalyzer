@@ -1,5 +1,7 @@
+import asyncio
 import json
 import shutil
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -64,6 +66,45 @@ class EvidenceWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("使用内置诊断工具", "\n".join(log.output))
             finally:
                 await runtime.stop()
+
+    async def test_cli_subprocess_errors_do_not_prevent_startup(self):
+        for error in (NotImplementedError(), RuntimeError("Event loop is closed")):
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as data_dir:
+                cfg = _settings()
+                cfg["maa_evidence"].update(enabled=True, executable=sys.executable)
+                runtime = MaaWorkflowRuntime(
+                    port=AsyncMock(), cfg=cfg, data_dir=data_dir,
+                    llm=Mock(describe_all=lambda: []), background_services=False,
+                )
+                try:
+                    with (
+                        patch(
+                            "maa_analyzer.features.maa.evidence_tools.asyncio.create_subprocess_exec",
+                            side_effect=error,
+                        ) as spawn,
+                        self.assertLogs("Maa.Runtime", level="WARNING") as log,
+                    ):
+                        await runtime.start()
+                    spawn.assert_awaited_once()
+                    self.assertTrue(runtime.running)
+                    self.assertIsNone(runtime.analyzer._tool_provider)
+                    self.assertIn("使用内置诊断工具", log.output[0])
+                    self.assertIn(type(error).__name__, log.output[0])
+                finally:
+                    await runtime.stop()
+
+    async def test_cli_probe_cancellation_propagates(self):
+        with tempfile.TemporaryDirectory() as data_dir:
+            cfg = _settings()
+            cfg["maa_evidence"]["enabled"] = True
+            runtime = MaaWorkflowRuntime(
+                port=AsyncMock(), cfg=cfg, data_dir=data_dir, background_services=False,
+            )
+            with (
+                patch("maa_analyzer.runtime.MaaEvidenceCLI.probe", side_effect=asyncio.CancelledError),
+                self.assertRaises(asyncio.CancelledError),
+            ):
+                await runtime._resolve_tool_provider()
 
     def test_invalid_evidence_configuration(self):
         cfg = _settings()

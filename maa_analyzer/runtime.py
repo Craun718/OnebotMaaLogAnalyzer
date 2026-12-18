@@ -13,7 +13,7 @@ from .core.llm_pool import LLMPool
 from .core.service import MaaService
 from .features.maa.agent_extensions import SkillProvider, ToolProvider
 from .features.maa.analyzer import MaaAnalyzer
-from .features.maa.evidence_tools import EvidenceToolError, MaaEvidenceCLI
+from .features.maa.evidence_tools import MaaEvidenceCLI
 from .features.maa.followup import FollowupStore
 from .features.maa.history import HistoryStore
 from .features.maa.message_handler import MessageHandler
@@ -190,8 +190,11 @@ class MaaWorkflowRuntime:
         except asyncio.TimeoutError:
             logger.warning("MaaEvidenceKit 版本检查超时，使用内置诊断工具。")
             return None
-        except EvidenceToolError as exc:
-            logger.warning("MaaEvidenceKit 未启用，使用内置诊断工具。%s", exc)
+        except Exception as exc:
+            logger.warning(
+                "MaaEvidenceKit 版本检查失败，使用内置诊断工具。%s: %s",
+                type(exc).__name__, exc,
+            )
             return None
         logger.info("已启用 MaaEvidenceKit %s 运行日志取证。", version)
         return provider
