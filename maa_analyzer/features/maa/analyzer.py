@@ -366,6 +366,8 @@ class MaaAnalyzer:
       - download_semaphore: 限制同一次分析内的并行下载数。
     """
     PRELOAD_RETRY_COOLDOWN = 300.0   # canonical 未就绪时，后台完整克隆的最小重试间隔（秒）
+    EXTENSION_TOOL_TIMEOUT_SECONDS = 120
+    CONVERGENCE_RESERVE_SECONDS = 15
 
     def __init__(
         self,
@@ -953,6 +955,7 @@ class MaaAnalyzer:
                         project=project,
                         vision_state=vision_state,
                         log_tools=log_tools,
+                        stage_deadline=time.monotonic() + stage_timeout,
                     ),
                     timeout=stage_timeout,
                 )
@@ -2178,6 +2181,7 @@ class MaaAnalyzer:
                         provider=provider,
                         project=project,
                         config_name=config_name,
+                        stage_deadline=time.monotonic() + stage_timeout,
                     ),
                     timeout=stage_timeout,
                 )
@@ -2199,6 +2203,7 @@ class MaaAnalyzer:
                                      provider: Optional[RepoProvider] = None,
                                      project: Optional[ProjectConfig] = None,
                                      config_name: str = "",
+                                     stage_deadline: float | None = None,
                                      ) -> Optional["FollowupAnswer"]:
         """
         基于已有会话上下文回答追问。
@@ -2291,10 +2296,11 @@ class MaaAnalyzer:
                         phase="followup",
                         vision_state=self._vision_state(config_name, archive),
                         convergence_prompt=(
-                            "已达到检索轮次上限，请立即基于现有信息作答，不要再调用工具。"
+                            "检索已结束，请立即基于现有信息作答，不要再调用工具。"
                         ),
                         compactor=compactor,
                         extension_tools=extension_tools,
+                        stage_deadline=stage_deadline,
                     )
                 else:
                     try:
@@ -2391,6 +2397,7 @@ class MaaAnalyzer:
         vision_state: Optional[dict] = None,
         compactor: Optional[ConversationCompactor] = None,
         extension_tools: Mapping[str, AgentTool] | None = None,
+        stage_deadline: float | None = None,
     ) -> Optional[str]:
         """
         统一的工具循环（分析与追问共用）。
@@ -2401,6 +2408,10 @@ class MaaAnalyzer:
         config_llm = self._llm_cfg(config_name)
         max_rounds = max(1, int(repo_cfg.max_tool_rounds or 8))
         deadline = time.monotonic() + max(60, int(repo_cfg.agent_deadline_seconds or 600))
+        if extension_tools:
+            if stage_deadline is not None:
+                deadline = min(deadline, stage_deadline)
+            deadline -= self.CONVERGENCE_RESERVE_SECONDS
         per_round = max(1, int(repo_cfg.max_tool_calls_per_round or 6))
         # 工具 schema 也占用输入 token，必须从预算中预留
         tool_schema_tokens = (
@@ -2433,7 +2444,7 @@ class MaaAnalyzer:
         )
 
         while round_index < max_rounds:
-            if time.monotonic() > deadline:
+            if time.monotonic() >= deadline:
                 logger.warning(f"[{phase}] 工具循环达到时长上限，使用已有内容")
                 stop_reason = "达到工具循环时长上限"
                 break
@@ -2519,23 +2530,23 @@ class MaaAnalyzer:
                 )
             for call in executed:
                 tool_calls_total += 1
-                if call.parse_error:
+                remaining = deadline - time.monotonic() if extension_tools else None
+                if remaining is not None and remaining <= 0:
+                    result = "检索时限已到，工具未执行。"
+                elif call.parse_error:
                     result = f"参数解析失败：{call.parse_error}"
                 elif extension_tools and call.name in extension_tools:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        result = "工具调用已达到诊断时限。"
-                    else:
-                        try:
-                            result = await asyncio.wait_for(
-                                extension_tools[call.name].invoke(call.arguments),
-                                timeout=remaining,
-                            )
-                        except asyncio.TimeoutError:
-                            result = "诊断工具调用超时，请使用已有证据继续。"
-                        except Exception:
-                            logger.warning("[%s] 诊断工具 %s 执行失败", phase, call.name)
-                            result = "诊断工具调用失败，请使用已有证据继续。"
+                    assert remaining is not None
+                    try:
+                        result = await asyncio.wait_for(
+                            extension_tools[call.name].invoke(call.arguments),
+                            timeout=min(remaining, self.EXTENSION_TOOL_TIMEOUT_SECONDS),
+                        )
+                    except asyncio.TimeoutError:
+                        result = "诊断工具调用超时，请使用已有证据继续。"
+                    except Exception:
+                        logger.warning("[%s] 诊断工具 %s 执行失败", phase, call.name)
+                        result = "诊断工具调用失败，请使用已有证据继续。"
                 else:
                     result = await self._dispatch_agent_tool(
                         call.name, call.arguments, repo_tools, log_tools
@@ -2949,6 +2960,8 @@ class MaaAnalyzer:
                                  log_tools: Optional["LogArchiveTools"] = None,
                                  project: Optional[ProjectConfig] = None,
                                  vision_state: Optional[dict] = None,
+                                 *,
+                                 stage_deadline: float | None = None,
                                  ) -> Optional[str]:
         """
         让 AI 通过工具调用自主检索**项目仓库**与**日志压缩包**，最后输出报告。
@@ -2979,6 +2992,7 @@ class MaaAnalyzer:
                 phase="analysis",
                 vision_state=vision_state,
                 extension_tools=extension_tools,
+                stage_deadline=stage_deadline,
             )
 
     def _agent_setup(
