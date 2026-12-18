@@ -72,9 +72,14 @@ class AgentExtensionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cleanup.call_count, 2)
 
     async def test_extension_failure_is_a_tool_response(self):
-        for error, message in [(ValueError("private"), "失败"), (asyncio.TimeoutError(), "超时")]:
-            with self.subTest(error=error):
-                analyzer = self.make_analyzer(AsyncMock(side_effect=error))
+        cases = [
+            (AsyncMock(side_effect=ValueError("private")), "失败"),
+            (AsyncMock(side_effect=asyncio.TimeoutError()), "超时"),
+            (AsyncMock(return_value=123), "失败"),
+        ]
+        for callback, message in cases:
+            with self.subTest(message=message):
+                analyzer = self.make_analyzer(callback)
                 self.skill.instructions.side_effect = ValueError("private")
                 await analyzer._run_tool_analysis("alpha", AnalysisSettings(), "input", None)
                 self.assertNotIn("诊断 Skill", self.requests[0][0][0]["content"])

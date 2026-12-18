@@ -97,7 +97,7 @@ class EvidenceToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["notableEvidence"][0]["source"]["path"], "sub/maafw.log")
             self.assertEqual(data["missingEvidence"][0]["code"], "sample_gap")
             self.assertNotIn(str(logs.extract_dir), first)
-            self.assertEqual(await inspect.invoke({}), first)
+            self.assertEqual(await inspect.invoke({"from": None}), first)
             dated = await inspect.invoke({"from": "2026-01-01T01:01:00Z"})
             self.assertEqual(dated, first)
             self.assertIn("无效 JSON", await inspect.invoke({"from": "2025-01-01"}))
@@ -108,7 +108,8 @@ class EvidenceToolTests(unittest.IsolatedAsyncioTestCase):
             evidence_id = data["notableEvidence"][0]["id"]
             self.assertTrue(evidence_id.startswith("mek-"))
             self.assertEqual(result["evidence"][0]["id"], evidence_id)
-            result = json.loads(await query.invoke({"evidence_id": evidence_id}))
+            self.assertIn("分开查询", await query.invoke({"evidence_id": evidence_id, "task": "Start & Stop"}))
+            result = json.loads(await query.invoke({"evidence_id": evidence_id, "limit": 10}))
             self.assertEqual(result["source"]["path"], "sub/maafw.log")
             self.assertEqual(result["source"]["line"], 7)
             report_root, logs_root = turn.directory, logs.extract_dir

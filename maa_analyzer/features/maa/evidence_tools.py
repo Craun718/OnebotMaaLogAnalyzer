@@ -194,9 +194,9 @@ def _read_object(output: bytes) -> dict:
 
 
 def _text_arg(arguments: dict, name: str) -> str:
-    if name not in arguments:
+    value = arguments.get(name)
+    if value is None:
         return ""
-    value = arguments[name]
     if (
         not isinstance(value, str) or not value.strip() or len(value) > 256
         or value.strip().startswith("--") or any(ord(char) < 32 for char in value)
@@ -297,7 +297,7 @@ class _EvidenceTurn:
                 raise EvidenceToolError("存在不支持的证据查询参数。")
             evidence_id = _text_arg(arguments, "evidence_id")
             if evidence_id:
-                if len(arguments) != 1:
+                if any(arguments.get(name) is not None for name in _QUERY_FILTERS):
                     raise EvidenceToolError("证据 ID 与筛选条件须分开查询。")
                 native_id = self.latest.native_ids.get(evidence_id, evidence_id)
                 if native_id not in self.latest.ids:
@@ -310,7 +310,9 @@ class _EvidenceTurn:
                     raise EvidenceToolError("MaaEvidenceKit 未返回请求的证据。")
                 return self._model_result(item, self.latest.ids)
 
-            limit = arguments.get("limit", 10)
+            limit = arguments.get("limit")
+            if limit is None:
+                limit = 10
             if type(limit) is not int or not 1 <= limit <= 20:
                 raise EvidenceToolError("limit 必须是 1 到 20 的整数。")
             filters: list[str] = []

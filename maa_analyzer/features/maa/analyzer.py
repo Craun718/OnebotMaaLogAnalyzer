@@ -2213,7 +2213,6 @@ class MaaAnalyzer:
         返回 FollowupAnswer，其中 segments 已解析附件指令并按原位置排列，
         text 是剥离指令后的纯文本，供上层发送。
         """
-        system_prompt = self._system_prompt(settings, project)
         config_llm = self._llm_cfg(config_name)
         repo_cfg = project.repo if project is not None else RepoConfig()
 
@@ -2538,10 +2537,13 @@ class MaaAnalyzer:
                 elif extension_tools and call.name in extension_tools:
                     assert remaining is not None
                     try:
-                        result = await asyncio.wait_for(
+                        raw_result = await asyncio.wait_for(
                             extension_tools[call.name].invoke(call.arguments),
                             timeout=min(remaining, self.EXTENSION_TOOL_TIMEOUT_SECONDS),
                         )
+                        if not isinstance(raw_result, str):
+                            raise TypeError("extension tool must return str")
+                        result = raw_result
                     except asyncio.TimeoutError:
                         result = "诊断工具调用超时，请使用已有证据继续。"
                     except Exception:
