@@ -2,7 +2,7 @@
 
 `config.json` 是两个入口共用的完整配置格式。裸模式默认读取工程根目录的 `config.json`；AstrBot 插件默认读取 `data/plugin_data/OnebotMaaLogAnalyzer/config.json`，也可在面板中指定现有文件。首次运行 `python main.py` 会自动生成一份可直接启动的默认配置；`python main.py --print-config-template` 可随时把当前版本的模板打印到标准输出。
 
-本页**按 `config.json` 的字段顺序**（`version` → `onebot` → `bot` → `llm` → `debug` → `log`）逐字段说明：每个字段都给出类型 / 默认值、作用，以及可直接粘贴的示例。
+本页按 `config.json` 的配置段说明各字段的默认值、用途和填写方式。
 
 - 省略的字段一律按默认值生效；**无法识别的字段会被静默忽略**（拼错不报错，只是不生效），改完没效果时先对照本页拼写。
 - 字段名同时接受 `snake_case` 与 `camelCase`（如 `listen_groups` / `listenGroups`），本页统一用 `snake_case`。
@@ -14,6 +14,7 @@
 | 段 | 作用 | 跳转 |
 | --- | --- | --- |
 | `version` | 配置文件格式版本，当前为 `2` | 本节 |
+| `maa_evidence` | 全局启用 MaaEvidenceKit 运行日志取证 | [maa_evidence](#maa_evidence运行日志取证) |
 | `onebot` | 连接 OneBot 协议端：模式、地址、令牌、超时 | [onebot](#onebotonebot-连接) |
 | `bot` | 数据目录与多群配置（项目 / 模型 / 看图 / 报告 / 设置 / 指令） | [bot](#bot数据目录与多群配置) |
 | `llm` | 全局端点、密钥、模型能力与兜底参数 | [LLM](#llm端点与候选模型) |
@@ -78,6 +79,10 @@ JSON 中的端点和模型声明仍用于选择器定位；所选档案的备用
 ```json
 {
   "version": 2,
+  "maa_evidence": {
+    "enabled": false,
+    "executable": "maa-evidence"
+  },
   "onebot": {
     "mode": "http_ws",
     "http_url": "http://127.0.0.1:3000",
@@ -214,6 +219,17 @@ JSON 中的端点和模型声明仍用于选择器定位；所选档案的备用
 ```
 
 > `config.json` 含 API 密钥与 `access_token`，已被 `.gitignore` 排除，**不要提交到仓库**。
+
+## maa_evidence：运行日志取证
+
+这是裸 OneBot 和 AstrBot 共用的顶层配置，作用于所有诊断档案。AstrBot 用户直接编辑插件正在读取的 `config.json`。保存后执行 `/maa reload` 或重启。
+
+| 字段 | 类型 / 默认值 | 作用 |
+| --- | --- | --- |
+| `enabled` | 布尔值 / `false` | 设为 `true` 后，首轮分析和引用追问可按需提取 MaaFramework 运行证据 |
+| `executable` | 字符串 / `"maa-evidence"` | 从机器人进程的 `PATH` 查找 CLI，也可填写其绝对路径 |
+
+安装、回退和工具用法见 [MaaEvidenceKit 运行日志取证](tools.md#maaevidencekit-运行日志取证)。
 
 ## onebot：OneBot 连接（仅裸模式）
 
@@ -419,7 +435,7 @@ data/
 | `max_tool_result_chars` | `int` / `30000` | 单次工具结果字符上限 | `"max_tool_result_chars": 12000` |
 | `max_tool_result_tokens` | `int` / `0` | 单次工具结果 token 上限；`0` = 由 `max_tool_result_chars` 估算，非 0 时最小 64 | `"max_tool_result_tokens": 4000` |
 | `max_tool_context_tokens` | `int` / `0` | 工具结果累计 token 预算；`0` = 不超过本次上下文预算的 50% | `"max_tool_context_tokens": 16000` |
-| `agent_deadline_seconds` | `int` / `600` | 工具循环总时长上限 | `"agent_deadline_seconds": 900` |
+| `agent_deadline_seconds` | `int` / `600` | 工具循环总时长上限（秒）；注册扩展工具时与 `ai_stage_timeout_seconds` 取较早者，见 [AI 工具](tools.md#限制) | `"agent_deadline_seconds": 900` |
 | `shallow_clone_timeout_seconds` | `int` / `600` | 分析/追问现场**浅克隆**的单次上限（秒）；`0` = 内置 600 | `"shallow_clone_timeout_seconds": 300` |
 | `preload_timeout_seconds` | `int` / `1800` | 后台预下载一次**完整克隆**（含子模块）的总上限（秒）；`0` = 内置 1800 | `"preload_timeout_seconds": 900` |
 | `update_timeout_seconds` | `int` / `600` | 分析/追问里「更新默认分支」的总预算（探测 + fetch，秒）；`0` = 内置 | `"update_timeout_seconds": 120` |

@@ -175,14 +175,15 @@ class RepoToolPathTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("拒绝", error)
 
     async def test_provider_attachments_and_references_share_policy(self):
-        provider = RepoProvider(RepoConfig(path=str(self.root), extensions=[]), self.root.parent)
+        config = RepoConfig(path=str(self.root), extensions=[])
+        provider = RepoProvider(config, self.root.parent)
         paths = ["internal.txt", "linked.txt", "alias.txt", "credentials.txt", *INVALID_PATHS]
         self.assertEqual(provider.find_files(paths), [("internal.txt", b"NORMAL_MARKER\n")])
         for path in ("linked.txt", "alias.txt", "credentials.txt", "../outside.txt"):
             self.assertIsNone(provider._read_line(self.root, path, 1))
         self.assertEqual(provider._read_line(self.root, "normal.txt", 1), "NORMAL_MARKER")
-        result = provider._scan(self.root, ["MARKER"])
-        self.assertIn("NORMAL_MARKER", result)
+        result = await RepoTools(provider, config).execute("search_repo", {"pattern": "MARKER"})
+        self.assertIn("normal.txt:1: NORMAL_MARKER", result)
         self.assertNotIn("OUTSIDE_MARKER", result)
         self.assertNotIn("SECRET_MARKER", result)
 

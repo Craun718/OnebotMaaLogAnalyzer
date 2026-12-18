@@ -24,6 +24,16 @@ def load_config_file(path: str | Path) -> dict:
 def validate_common_config(cfg: Mapping[str, Any]) -> list[str]:
     """Validate transport-neutral fields shared by both entry points."""
     errors: list[str] = []
+    if "maa_evidence" in cfg:
+        evidence = cfg["maa_evidence"]
+        if not isinstance(evidence, dict):
+            errors.append("maa_evidence 必须是对象。")
+        else:
+            if not isinstance(evidence.get("enabled", False), bool):
+                errors.append("maa_evidence.enabled 必须是布尔值。")
+            executable = evidence.get("executable", "maa-evidence")
+            if not isinstance(executable, str) or not executable.strip() or "\x00" in executable:
+                errors.append("maa_evidence.executable 必须是非空的命令名或路径。")
     bot_cfg = cfg.get("bot")
     if not isinstance(bot_cfg, dict):
         errors.append("bot 段必须是对象。")

@@ -15,6 +15,7 @@ import re
 import shutil
 import time
 import zipfile
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional
@@ -46,6 +47,7 @@ from ...core.tokens import (
     fold_text,
     trim_to_tokens,
 )
+from .agent_extensions import AgentTool, AgentToolContext, SkillProvider, ToolProvider
 from ...features.maa.archive_profile import (
     ArchivePart,
     ArchiveProfile,
@@ -65,6 +67,7 @@ from ...core import vision as vision_util
 from ...features.maa.repo import RepoProvider, remove_repo_tree
 from ...features.maa.repo_tools import (
     LOG_TOOL_DEFINITIONS,
+    TOOL_DEFINITIONS,
     RepoTools,
     repo_tool_definitions,
 )
@@ -363,6 +366,8 @@ class MaaAnalyzer:
       - download_semaphore: 限制同一次分析内的并行下载数。
     """
     PRELOAD_RETRY_COOLDOWN = 300.0   # canonical 未就绪时，后台完整克隆的最小重试间隔（秒）
+    EXTENSION_TOOL_TIMEOUT_SECONDS = 120
+    CONVERGENCE_RESERVE_SECONDS = 15
 
     def __init__(
         self,
@@ -371,9 +376,13 @@ class MaaAnalyzer:
         history=None,
         *,
         template_root: str | Path | None = None,
+        skill_provider: SkillProvider | None = None,
+        tool_provider: ToolProvider | None = None,
     ):
         self.s = service
         self.llm = llm
+        self._skill_provider = skill_provider
+        self._tool_provider = tool_provider
         # 历史存储：归档日志包与追问上下文（None 表示不启用）
         self.history = history
         self._template_root_path = Path(template_root) if template_root else None
@@ -920,10 +929,13 @@ class MaaAnalyzer:
                 config_name, prompt, archive, vision_state
             )
 
-            cached_text = self._cache_get(
-                config_name, file_id or "", file_size or 0,
-                int(settings.analysis_cache_hours or 0),
-            )
+            cache_enabled = self._skill_provider is None and self._tool_provider is None
+            cached_text = None
+            if cache_enabled:
+                cached_text = self._cache_get(
+                    config_name, file_id or "", file_size or 0,
+                    int(settings.analysis_cache_hours or 0),
+                )
             response_text: Optional[str]
             if cached_text is not None:
                 response_text = cached_text
@@ -943,10 +955,11 @@ class MaaAnalyzer:
                         project=project,
                         vision_state=vision_state,
                         log_tools=log_tools,
+                        stage_deadline=time.monotonic() + stage_timeout,
                     ),
                     timeout=stage_timeout,
                 )
-                if response_text:
+                if response_text and cache_enabled:
                     self._cache_put(
                         config_name, file_id or "", file_size or 0, response_text
                     )
@@ -2168,6 +2181,7 @@ class MaaAnalyzer:
                         provider=provider,
                         project=project,
                         config_name=config_name,
+                        stage_deadline=time.monotonic() + stage_timeout,
                     ),
                     timeout=stage_timeout,
                 )
@@ -2189,6 +2203,7 @@ class MaaAnalyzer:
                                      provider: Optional[RepoProvider] = None,
                                      project: Optional[ProjectConfig] = None,
                                      config_name: str = "",
+                                     stage_deadline: float | None = None,
                                      ) -> Optional["FollowupAnswer"]:
         """
         基于已有会话上下文回答追问。
@@ -2198,7 +2213,6 @@ class MaaAnalyzer:
         返回 FollowupAnswer，其中 segments 已解析附件指令并按原位置排列，
         text 是剥离指令后的纯文本，供上层发送。
         """
-        system_prompt = self._system_prompt(settings, project)
         config_llm = self._llm_cfg(config_name)
         repo_cfg = project.repo if project is not None else RepoConfig()
 
@@ -2222,109 +2236,101 @@ class MaaAnalyzer:
                     log_tools = candidate
 
         repo_tools = RepoTools(provider, repo_cfg) if provider is not None else None
-        tools: list[dict] = []
-        if repo_tools is not None:
-            tools = repo_tool_definitions(repo_cfg)
-        if log_tools is not None:
-            tools = tools + LOG_TOOL_DEFINITIONS
-        tool_names = [
-            str(item.get("function", {}).get("name") or "")
-            for item in tools if isinstance(item, dict)
-        ]
-
-        # 系统提示词与工具说明保持与分析阶段一致，追问指令放到末尾的
-        # user 消息里。否则 system 开头就不同，整段历史无法复用前缀缓存。
-        base = [{
-            "role": "system",
-            "content": system_prompt + build_tool_hint(tool_names),
-        }] + list(messages)
-        schema_tokens = (
-            estimate_tokens(json.dumps(tools, ensure_ascii=False)) if tools else 0
-        )
-        budget = max(
-            2048,
-            self._context_budget(settings, self.llm, config_llm) - schema_tokens,
-        )
-        base = self._budget_followup_seed(base, budget)
-        compactor = self._compactor(config_name, settings, "followup", budget)
-        base = compactor.prepare(
-            base,
-            first_user_ratio=(
-                0.7 if getattr(settings, "context_compact_enabled", True) else 1.0
-            ),
-        )
-        if compactor.needs_compaction(base):
-            base = await compactor.compact(base)
-        # 把裁剪/压缩结果写回会话历史，避免下一轮重复处理同一个区段
-        prepared_tail = [m for m in base if m.get("role") != "system"]
-        if prepared_tail != messages:
-            messages[:] = prepared_tail
-
-        followup_note = (
-            "【追问答疑模式】\n"
-            "用户正在就上面那次分析继续提问。日志包与项目代码的工具仍然可用，"
-            "需要证据时直接用工具检索，不要要求用户重新上传日志。"
-            "回答要简洁、面向普通用户，不要输出 Markdown 大段代码。\n"
-            "追问时同样可以声明附件，必须指定来源与相对路径："
-            "`[附件@日志: on_error/xxx.png]`、`[附件@项目: assets/.../PVP.json]`。"
-            "图片与文件由 Bot 按后缀自动区分；如果确实找不到，直接说明找不到，不要编造路径。"
-        )
-        payload: list[dict] = list(base)
-        payload.append({
-            "role": "user",
-            "content": f"{followup_note}\n\n【用户追问】\n{question}",
-        })
-
-        try:
-            if tools:
-                raw = await self._run_tool_loop(
-                    config_name=config_name,
-                    settings=settings,
-                    messages=payload,
-                    tools=tools,
-                    repo_tools=repo_tools,
-                    log_tools=log_tools,
-                    project=project,
-                    phase="followup",
-                    vision_state=self._vision_state(config_name, archive),
-                    convergence_prompt=(
-                        "已达到检索轮次上限，请立即基于现有信息作答，不要再调用工具。"
-                    ),
-                    compactor=compactor,
-                )
-            else:
-                try:
-                    reply = await self.llm.chat(
-                        config_llm, payload,
-                        config_name=config_name,
-                        need=(("vision",) if self._messages_have_images(payload) else ()),
-                        max_context_tokens=int(settings.max_context_tokens or 0),
-                        phase="followup",
-                        use_breaker=bool(settings.circuit_breaker_enabled),
-                    )
-                except ContextOverflowError:
-                    logger.warning("[追问] 上下文超限，自动压缩历史后重试")
-                    payload = await compactor.force_compact(payload)
-                    messages[:] = [m for m in payload if m.get("role") != "system"]
-                    reply = await self.llm.chat(
-                        config_llm, payload,
-                        config_name=config_name,
-                        need=(("vision",) if self._messages_have_images(payload) else ()),
-                        max_context_tokens=int(settings.max_context_tokens or 0),
-                        phase="followup-compacted",
-                        use_breaker=bool(settings.circuit_breaker_enabled),
-                    )
-                raw = reply.content if reply is not None else None
-                if reply is not None and reply.truncated:
-                    raw = await self._retry_truncated(
-                        config_llm, payload, raw, config_name, settings, "followup"
-                    )
-        except Exception as exc:
-            logger.warning(f"[追问] 调用失败：{exc}", exc_info=True)
-            return None
-        finally:
+        with ExitStack() as resources:
             if log_tools is not None:
-                log_tools.release()
+                resources.callback(log_tools.release)
+            tools, extension_tools, system_prompt = self._agent_setup(
+                AgentToolContext(config_name, "followup", log_tools, resources),
+                settings, project, repo_tools,
+            )
+            # 追问指令放在末尾，复用分析阶段的系统提示词前缀。
+            base = [{"role": "system", "content": system_prompt}] + list(messages)
+            schema_tokens = (
+                estimate_tokens(json.dumps(tools, ensure_ascii=False)) if tools else 0
+            )
+            budget = max(
+                2048,
+                self._context_budget(settings, self.llm, config_llm) - schema_tokens,
+            )
+            base = self._budget_followup_seed(base, budget)
+            compactor = self._compactor(config_name, settings, "followup", budget)
+            base = compactor.prepare(
+                base,
+                first_user_ratio=(
+                    0.7 if getattr(settings, "context_compact_enabled", True) else 1.0
+                ),
+            )
+            if compactor.needs_compaction(base):
+                base = await compactor.compact(base)
+            # 把裁剪/压缩结果写回会话历史，避免下一轮重复处理同一个区段
+            prepared_tail = [m for m in base if m.get("role") != "system"]
+            if prepared_tail != messages:
+                messages[:] = prepared_tail
+
+            followup_note = (
+                "【追问答疑模式】\n"
+                "用户正在就上面那次分析继续提问。日志包与项目代码的工具仍然可用，"
+                "需要证据时直接用工具检索，不要要求用户重新上传日志。"
+                "回答要简洁、面向普通用户，不要输出 Markdown 大段代码。\n"
+                "追问时同样可以声明附件，必须指定来源与相对路径："
+                "`[附件@日志: on_error/xxx.png]`、`[附件@项目: assets/.../PVP.json]`。"
+                "图片与文件由 Bot 按后缀自动区分；如果确实找不到，直接说明找不到，不要编造路径。"
+            )
+            payload: list[dict] = list(base)
+            payload.append({
+                "role": "user",
+                "content": f"{followup_note}\n\n【用户追问】\n{question}",
+            })
+
+            try:
+                if tools:
+                    raw = await self._run_tool_loop(
+                        config_name=config_name,
+                        settings=settings,
+                        messages=payload,
+                        tools=tools,
+                        repo_tools=repo_tools,
+                        log_tools=log_tools,
+                        project=project,
+                        phase="followup",
+                        vision_state=self._vision_state(config_name, archive),
+                        convergence_prompt=(
+                            "检索已结束，请立即基于现有信息作答，不要再调用工具。"
+                        ),
+                        compactor=compactor,
+                        extension_tools=extension_tools,
+                        stage_deadline=stage_deadline,
+                    )
+                else:
+                    try:
+                        reply = await self.llm.chat(
+                            config_llm, payload,
+                            config_name=config_name,
+                            need=(("vision",) if self._messages_have_images(payload) else ()),
+                            max_context_tokens=int(settings.max_context_tokens or 0),
+                            phase="followup",
+                            use_breaker=bool(settings.circuit_breaker_enabled),
+                        )
+                    except ContextOverflowError:
+                        logger.warning("[追问] 上下文超限，自动压缩历史后重试")
+                        payload = await compactor.force_compact(payload)
+                        messages[:] = [m for m in payload if m.get("role") != "system"]
+                        reply = await self.llm.chat(
+                            config_llm, payload,
+                            config_name=config_name,
+                            need=(("vision",) if self._messages_have_images(payload) else ()),
+                            max_context_tokens=int(settings.max_context_tokens or 0),
+                            phase="followup-compacted",
+                            use_breaker=bool(settings.circuit_breaker_enabled),
+                        )
+                    raw = reply.content if reply is not None else None
+                    if reply is not None and reply.truncated:
+                        raw = await self._retry_truncated(
+                            config_llm, payload, raw, config_name, settings, "followup"
+                        )
+            except Exception as exc:
+                logger.warning(f"[追问] 调用失败：{exc}", exc_info=True)
+                return None
 
         if not raw:
             return None
@@ -2389,6 +2395,8 @@ class MaaAnalyzer:
         convergence_prompt: str = "",
         vision_state: Optional[dict] = None,
         compactor: Optional[ConversationCompactor] = None,
+        extension_tools: Mapping[str, AgentTool] | None = None,
+        stage_deadline: float | None = None,
     ) -> Optional[str]:
         """
         统一的工具循环（分析与追问共用）。
@@ -2399,6 +2407,10 @@ class MaaAnalyzer:
         config_llm = self._llm_cfg(config_name)
         max_rounds = max(1, int(repo_cfg.max_tool_rounds or 8))
         deadline = time.monotonic() + max(60, int(repo_cfg.agent_deadline_seconds or 600))
+        if extension_tools:
+            if stage_deadline is not None:
+                deadline = min(deadline, stage_deadline)
+            deadline -= self.CONVERGENCE_RESERVE_SECONDS
         per_round = max(1, int(repo_cfg.max_tool_calls_per_round or 6))
         # 工具 schema 也占用输入 token，必须从预算中预留
         tool_schema_tokens = (
@@ -2431,7 +2443,7 @@ class MaaAnalyzer:
         )
 
         while round_index < max_rounds:
-            if time.monotonic() > deadline:
+            if time.monotonic() >= deadline:
                 logger.warning(f"[{phase}] 工具循环达到时长上限，使用已有内容")
                 stop_reason = "达到工具循环时长上限"
                 break
@@ -2517,8 +2529,26 @@ class MaaAnalyzer:
                 )
             for call in executed:
                 tool_calls_total += 1
-                if call.parse_error:
+                remaining = deadline - time.monotonic() if extension_tools else None
+                if remaining is not None and remaining <= 0:
+                    result = "检索时限已到，工具未执行。"
+                elif call.parse_error:
                     result = f"参数解析失败：{call.parse_error}"
+                elif extension_tools and call.name in extension_tools:
+                    assert remaining is not None
+                    try:
+                        raw_result = await asyncio.wait_for(
+                            extension_tools[call.name].invoke(call.arguments),
+                            timeout=min(remaining, self.EXTENSION_TOOL_TIMEOUT_SECONDS),
+                        )
+                        if not isinstance(raw_result, str):
+                            raise TypeError("extension tool must return str")
+                        result = raw_result
+                    except asyncio.TimeoutError:
+                        result = "诊断工具调用超时，请使用已有证据继续。"
+                    except Exception:
+                        logger.warning("[%s] 诊断工具 %s 执行失败", phase, call.name)
+                        result = "诊断工具调用失败，请使用已有证据继续。"
                 else:
                     result = await self._dispatch_agent_tool(
                         call.name, call.arguments, repo_tools, log_tools
@@ -2932,6 +2962,8 @@ class MaaAnalyzer:
                                  log_tools: Optional["LogArchiveTools"] = None,
                                  project: Optional[ProjectConfig] = None,
                                  vision_state: Optional[dict] = None,
+                                 *,
+                                 stage_deadline: float | None = None,
                                  ) -> Optional[str]:
         """
         让 AI 通过工具调用自主检索**项目仓库**与**日志压缩包**，最后输出报告。
@@ -2941,35 +2973,81 @@ class MaaAnalyzer:
         repo_cfg = project.repo if project is not None else RepoConfig()
         repo_tools = RepoTools(provider, repo_cfg) if provider is not None else None
 
-        tools = repo_tool_definitions(repo_cfg) if repo_tools is not None else []
-        if log_tools is not None:
-            tools = tools + LOG_TOOL_DEFINITIONS
-        tool_names = [
-            str(item.get("function", {}).get("name") or "")
-            for item in tools if isinstance(item, dict)
-        ]
-
-        system_prompt = self._system_prompt(settings, project)
-        hint = build_tool_hint(tool_names)
-        messages: list[dict] = [
-            {"role": "system", "content": system_prompt + hint},
-            {"role": "user", "content": user_content},
-        ]
-        try:
+        with ExitStack() as resources:
+            if log_tools is not None:
+                resources.callback(log_tools.release)
+            tools, extension_tools, system_prompt = self._agent_setup(
+                AgentToolContext(config_name, "analysis", log_tools, resources),
+                settings, project, repo_tools,
+            )
             return await self._run_tool_loop(
                 config_name=config_name,
                 settings=settings,
-                messages=messages,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
                 tools=tools,
                 repo_tools=repo_tools,
                 log_tools=log_tools,
                 project=project,
                 phase="analysis",
                 vision_state=vision_state,
+                extension_tools=extension_tools,
+                stage_deadline=stage_deadline,
             )
-        finally:
-            if log_tools is not None:
-                log_tools.release()
+
+    def _agent_setup(
+        self, context: AgentToolContext, settings: AnalysisSettings,
+        project: ProjectConfig | None, repo_tools: RepoTools | None,
+    ) -> tuple[list[dict], dict[str, AgentTool], str]:
+        repo_cfg = project.repo if project is not None else RepoConfig()
+        tools = repo_tool_definitions(repo_cfg) if repo_tools is not None else []
+        if context.log_tools is not None:
+            tools = tools + LOG_TOOL_DEFINITIONS
+        names = [item["function"]["name"] for item in tools]
+        reserved = {item["function"]["name"] for item in TOOL_DEFINITIONS + LOG_TOOL_DEFINITIONS}
+        extensions: dict[str, AgentTool] = {}
+
+        if self._tool_provider is not None:
+            try:
+                candidates = tuple(self._tool_provider.tools(context))
+            except Exception:
+                logger.warning("[%s] 诊断工具提供者不可用", context.phase)
+                candidates = ()
+            for tool in candidates:
+                if (
+                    not isinstance(tool, AgentTool)
+                    or not isinstance(tool.name, str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool.name)
+                    or tool.name in reserved or tool.name.startswith("log_")
+                    or tool.name in extensions
+                    or not callable(tool.invoke)
+                    or not isinstance(tool.description, str)
+                    or not isinstance(tool.usage, str)
+                    or not isinstance(tool.parameters, dict)
+                    or tool.parameters.get("type") != "object"
+                ):
+                    logger.warning("[%s] 跳过无效或重名的诊断工具", context.phase)
+                    continue
+                definition = tool.definition()
+                try:
+                    json.dumps(definition, allow_nan=False)
+                except (TypeError, ValueError):
+                    logger.warning("[%s] 跳过不可序列化的诊断工具", context.phase)
+                    continue
+                extensions[tool.name] = tool
+                tools.append(definition)
+
+        prompt = self._system_prompt(settings, project) + build_tool_hint(names, extensions.values())
+        if self._skill_provider is not None:
+            try:
+                instructions = self._skill_provider.instructions(context.config_name, context.phase)
+                if instructions and instructions.strip():
+                    prompt += "\n\n【诊断 Skill】\n" + instructions.strip()
+            except Exception:
+                logger.warning("[%s] 诊断 Skill 提供者不可用", context.phase)
+        return tools, extensions, prompt
 
     @staticmethod
     async def _dispatch_agent_tool(name: str, arguments: dict,

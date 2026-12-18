@@ -175,6 +175,10 @@ class LogArchiveTools:
         """解压目录（尚未解压时返回计划位置）。"""
         return self._extract.root or self._extract.target_dir
 
+    async def ensure_extracted(self) -> Path | None:
+        """Prepare the same guarded directory used by the built-in log tools."""
+        return await self._run_io(self._root)
+
     def _root(self) -> Optional[Path]:
         root = self._extract.ensure()
         if root is None:

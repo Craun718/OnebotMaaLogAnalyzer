@@ -77,7 +77,7 @@
 | `max_tool_result_chars` | `30000` | 单次工具结果字符上限 |
 | `max_tool_result_tokens` | `0` | 单次工具结果 token 上限；`0` = 由字符上限估算 |
 | `max_tool_context_tokens` | `0` | 工具结果累计 token 预算；`0` = 不超过上下文预算的 50% |
-| `agent_deadline_seconds` | `600` | 工具循环总时长上限 |
+| `agent_deadline_seconds` | `600` | 工具循环总时长上限（秒）；注册扩展工具时与 `ai_stage_timeout_seconds` 取较早者，见 [AI 工具](tools.md#限制) |
 | `shallow_clone_timeout_seconds` | `600` | 分析/追问现场**浅克隆**的单次上限（秒）；`0` = 内置 |
 | `preload_timeout_seconds` | `1800` | 后台预下载一次**完整克隆**（含子模块）的总上限（秒）；`0` = 内置 |
 | `update_timeout_seconds` | `600` | 分析/追问里「更新默认分支」的总预算（探测 + fetch，秒）；`0` = 内置 |

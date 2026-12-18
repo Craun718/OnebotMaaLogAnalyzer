@@ -4,9 +4,13 @@
 分析不再依赖“摘要”：模型拿到的是日志包的**结构说明**（见
 `archive_index.ArchiveInfo.format_prompt`），日志内容由它自己用工具读取。
 因此系统提示词的重点是「怎么检索、怎么判断、怎么输出」，
-工具清单由 `TOOL_REGISTRY` 按本次实际开放的工具生成。
+工具清单根据本轮开放的内置工具与扩展工具生成。
 """
 from __future__ import annotations
+
+from collections.abc import Collection
+
+from .agent_extensions import AgentTool
 
 # 无法从配置推导项目名时的兜底
 DEFAULT_PROJECT = "MaaXXX"
@@ -18,7 +22,7 @@ _SYSTEM_PROMPT_TEMPLATE = """你是 MaaFramework / {project} 项目日志诊断�
 工作方式：
 1. **主动检索**。用户只提供日志包的结构说明，不会粘贴日志内容；你需要自己调用
    工具查看目录、搜索关键词、读取上下文，不要要求用户补充日志原文。
-2. 先用 `log_list_files` 确认目录结构，再用 `log_search` 定位关键证据
+2. 使用内置日志工具时，先用 `log_list_files` 确认目录结构，再用 `log_search` 定位关键证据
    （如 `ERROR`、`Failed`、`Exception`、`Recognition.Failed`、`截图失败`、
    `拒绝访问`、`Wrong ocr_result size`），最后用 `log_read_file` 读命中位置
    前后各约 80 行的完整上下文。
@@ -92,22 +96,23 @@ _COMMON_TAIL = """
 """
 
 
-def build_tool_hint(tool_names: list[str]) -> str:
+def build_tool_hint(tool_names: list[str], extensions: Collection[AgentTool] = ()) -> str:
     """按本次实际开放的工具生成说明。没有开放的工具不会出现在清单里。"""
     names = [name for name in dict.fromkeys(tool_names or []) if name in TOOL_REGISTRY]
-    if not names:
+    if not names and not extensions:
         return ""
 
     repo_tools = [n for n in names if not n.startswith("log_")]
     log_tools = [n for n in names if n.startswith("log_")]
 
     lines = ["", "", "════════════════════════════════════════", "【工具模式补充说明】", ""]
-    lines.extend([
-        "本次分析已开放**日志包工具**与/或**项目代码仓库**工具，请自行检索证据。",
-        "仓库与日志包均为只读；远端更新与版本切换仅能通过受限的专用工具执行。",
-        "报告不需要写“需要核对版本”之类的标记——你随时可以自己切版本核对。",
-        "",
-    ])
+    if names:
+        lines.extend([
+            "本次分析已开放**日志包工具**与/或**项目代码仓库**工具，请自行检索证据。",
+            "仓库与日志包均为只读；远端更新与版本切换仅能通过受限的专用工具执行。",
+            "报告不需要写“需要核对版本”之类的标记——你随时可以自己切版本核对。",
+            "",
+        ])
 
     if log_tools:
         lines.append("可用工具（日志压缩包）：")
@@ -116,15 +121,22 @@ def build_tool_hint(tool_names: list[str]) -> str:
         lines.append("")
         lines.append("可用工具（项目代码仓库）：")
         lines.extend(f"- {name:<16} {TOOL_REGISTRY[name]}" for name in repo_tools)
+    if extensions:
+        lines.append("")
+        lines.append("可用工具（扩展）：")
+        for tool in extensions:
+            lines.append(f"- {tool.name}：{tool.description}")
+            if tool.usage.strip():
+                lines.append(f"  {tool.usage.strip()}")
 
     lines.append("")
     lines.append("工作方式：")
     if "log_search" in names:
-        lines.append("1. 日志：先 log_list_files 看结构，再 log_search 定位错误，最后 log_read_file 读上下文。")
+        lines.append("1. 使用内置日志工具时，先用 log_list_files 看结构，再 log_search 定位错误，最后 log_read_file 读上下文。")
     if "search_repo" in names:
         lines.append("2. 代码：先用 search_repo 定位日志中涉及的节点名，不要盲目遍历目录。")
         lines.append("3. 再用 read_file 读取命中位置附近的完整节点定义，确认 threshold / template / roi / expected。")
-    lines.append("4. 对照日志实际表现与代码定义，指出具体差异；证据足够后立即输出最终报告。")
+        lines.append("4. 对照日志实际表现与代码定义，指出具体差异；证据足够后立即输出最终报告。")
     if "pull_latest" in names:
         lines.append("5. 仅在确有必要时调用 pull_latest 获取最新默认分支代码，不要重复更新。")
     lines.append("6. 不要为了凑轮次反复调用工具；证据足够就立即结束检索并给出报告。")

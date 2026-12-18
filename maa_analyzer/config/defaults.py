@@ -11,6 +11,7 @@ def default_config() -> dict:
     """Return a fresh copy of the first-run configuration."""
     return {
         CONFIG_VERSION_FIELD: CONFIG_VERSION,
+        "maa_evidence": {"enabled": False, "executable": "maa-evidence"},
         "onebot": {
             "mode": "http_ws",
             "http_url": "http://127.0.0.1:3000",

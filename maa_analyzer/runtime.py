@@ -11,7 +11,9 @@ from .core.ai_usage import UsageStore
 from .core.data_manager import DataManager
 from .core.llm_pool import LLMPool
 from .core.service import MaaService
+from .features.maa.agent_extensions import SkillProvider, ToolProvider
 from .features.maa.analyzer import MaaAnalyzer
+from .features.maa.evidence_tools import MaaEvidenceCLI
 from .features.maa.followup import FollowupStore
 from .features.maa.history import HistoryStore
 from .features.maa.message_handler import MessageHandler
@@ -39,6 +41,8 @@ class MaaWorkflowRuntime:
         background_services: bool = True,
         restart_callback: Callable[[], None] | None = None,
         config_path: str | Path | None = None,
+        skill_provider: SkillProvider | None = None,
+        tool_provider: ToolProvider | None = None,
     ):
         errors = validate_common_config(cfg)
         if errors:
@@ -52,6 +56,8 @@ class MaaWorkflowRuntime:
             else Path(__file__).resolve().parent.parent / "templates"
         )
         self._provided_llm = llm
+        self._skill_provider = skill_provider
+        self._tool_provider = tool_provider
         self.owns_port = bool(owns_port)
         self.owns_llm = bool(owns_llm)
         self.background_services = bool(background_services)
@@ -126,6 +132,8 @@ class MaaWorkflowRuntime:
                 self.llm,
                 history=self.history,
                 template_root=self.template_root,
+                skill_provider=self._skill_provider,
+                tool_provider=await self._resolve_tool_provider(),
             )
             self.followup = FollowupStore(history=self.history)
             self.watcher = LogWatcher(
@@ -168,6 +176,28 @@ class MaaWorkflowRuntime:
         except BaseException:
             await self.stop(force=True)
             raise
+
+    async def _resolve_tool_provider(self) -> ToolProvider | None:
+        if self._tool_provider is not None:
+            return self._tool_provider
+        cfg = self.cfg.get("maa_evidence") or {}
+        if not cfg.get("enabled", False):
+            return None
+        try:
+            provider, version = await MaaEvidenceCLI.probe(
+                cfg.get("executable", "maa-evidence").strip(),
+            )
+        except asyncio.TimeoutError:
+            logger.warning("MaaEvidenceKit 版本检查超时，使用内置诊断工具。")
+            return None
+        except Exception as exc:
+            logger.warning(
+                "MaaEvidenceKit 版本检查失败，使用内置诊断工具。%s: %s",
+                type(exc).__name__, exc,
+            )
+            return None
+        logger.info("已启用 MaaEvidenceKit %s 运行日志取证。", version)
+        return provider
 
     async def stop(self, *, force: bool = False) -> None:
         """Stop tasks and close only resources owned by this runtime."""
