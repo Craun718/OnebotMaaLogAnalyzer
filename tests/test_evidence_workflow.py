@@ -96,6 +96,7 @@ class EvidenceWorkflowTests(unittest.IsolatedAsyncioTestCase):
             names = {item["function"]["name"] for item in tools}
             self.assertIn("maa_evidence_inspect", names)
             self.assertIn("maa_evidence_query", names)
+            self.assertIn("本轮重新提取，再用 maa_evidence_query", messages[0]["content"])
             results = [msg for msg in messages if msg["role"] == "tool"]
             if not results:
                 return ChatMessage(tool_calls=[ToolCall(id="inspect", name="maa_evidence_inspect")])

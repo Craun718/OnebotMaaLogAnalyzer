@@ -3008,6 +3008,7 @@ class MaaAnalyzer:
                     or tool.name in extensions
                     or not callable(tool.invoke)
                     or not isinstance(tool.description, str)
+                    or not isinstance(tool.usage, str)
                     or not isinstance(tool.parameters, dict)
                     or tool.parameters.get("type") != "object"
                 ):
@@ -3022,7 +3023,7 @@ class MaaAnalyzer:
                 extensions[tool.name] = tool
                 tools.append(definition)
 
-        prompt = self._system_prompt(settings, project) + build_tool_hint(names + list(extensions))
+        prompt = self._system_prompt(settings, project) + build_tool_hint(names, extensions.values())
         if self._skill_provider is not None:
             try:
                 instructions = self._skill_provider.instructions(context.config_name, context.phase)

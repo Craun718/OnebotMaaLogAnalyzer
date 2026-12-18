@@ -133,3 +133,5 @@ maa-evidence --version
 机器人用规范化后的证据位置生成 `mek-…` ID。同一条证据的路径只改变分隔符时，ID 保持一致。日志目录移入归档后也可以继续引用。GUI 和自定义日志可用 `log_search` 检索。
 
 Python 集成可在构造 `MaaWorkflowRuntime` 或 `MaaAnalyzer` 时传入 `skill_provider` 和 `tool_provider`。接口定义在 `maa_analyzer.features.maa.agent_extensions`。显式传入的工具提供者优先于由全局配置创建的供应者。
+
+`ToolProvider` 返回本轮可用的 `AgentTool`。系统提示词会列出已注册工具的名称和说明，可用 `usage` 补充调用时机、顺序或与其他工具的配合方式。`SkillProvider` 可按诊断配置和阶段补充更完整的诊断流程。

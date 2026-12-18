@@ -25,6 +25,7 @@ class AgentTool:
     description: str
     parameters: dict
     invoke: Callable[[dict], Awaitable[str]]
+    usage: str = ""
 
     def definition(self) -> dict:
         return {

@@ -163,6 +163,12 @@ class MaaEvidenceCLI:
                 "提取当前日志包的 MaaFramework 运行证据，返回统计、关键证据 ID 和缺失信息。"
                 "已知事发时间时可缩小范围。GUI 或自定义日志用 log_search。",
                 _parameters(_INSPECT_FIELDS), turn.inspect,
+                usage=(
+                    "MaaFramework 运行问题先用 maa_evidence_inspect。引用追问需要证据 ID 时，"
+                    "本轮重新提取，再用 maa_evidence_query 查看详情。"
+                    "结合证据 ID、相对路径和行号说明发现。证据不足或涉及 GUI、自定义日志时，"
+                    "继续用 log_search 和 log_read_file。"
+                ),
             ),
             AgentTool(
                 "maa_evidence_query",

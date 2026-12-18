@@ -19,7 +19,7 @@ class AgentExtensionTests(unittest.IsolatedAsyncioTestCase):
             context.resources.callback(self.cleanup)
             return [
                 AgentTool("log_read_file", "collision", definitions, callback),
-                AgentTool("lookup", "look up evidence", definitions, callback),
+                AgentTool("lookup", "look up evidence", definitions, callback, usage="query by key"),
                 AgentTool("lookup", "duplicate", definitions, AsyncMock()),
             ]
 
@@ -55,8 +55,13 @@ class AgentExtensionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(followup.text, "answer")
         for index, (config, phase) in enumerate([("alpha", "analysis"), ("beta", "followup")]):
             messages, kwargs = self.requests[index * 2]
-            self.assertIn(f"skill {config} {phase}", messages[0]["content"])
+            prompt = messages[0]["content"]
+            self.assertIn(f"skill {config} {phase}", prompt)
+            self.assertIn("lookup：look up evidence", prompt)
+            self.assertIn("query by key", prompt)
+            self.assertNotIn("duplicate", prompt)
             self.assertEqual([tool["function"]["name"] for tool in kwargs["tools"]], ["lookup"])
+            self.assertNotIn("usage", kwargs["tools"][0]["function"])
             self.assertEqual(self.requests[index * 2 + 1][0][-1]["content"], "evidence")
         self.assertEqual([(ctx.config_name, ctx.phase) for ctx in self.contexts], [
             ("alpha", "analysis"), ("beta", "followup"),
