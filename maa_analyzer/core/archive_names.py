@@ -57,10 +57,10 @@ _MFAA_FILE = re.compile(
     rf"^(?:log|logs)[-_](?P<timestamp>{_TIMESTAMP_PATTERN})(?:[-_]part\d+)?\.zip$",
     re.IGNORECASE,
 )
-# MaaFwApp: maafw_logs_20261022_195657.zip
+# MaaFwApp: maafw_logs_20261022_195657.zip / maafw_logs_20261022_195657(1).zip
 _MAAFWAPP_FILE = re.compile(
     rf"^(?:maafw|maafwapp|maa)[-_]logs?[-_](?P<timestamp>{_TIMESTAMP_PATTERN})"
-    r"(?:[-_]part\d+)?\.zip$",
+    r"(?:[-_]part\d+|\([1-9][0-9]*\))?\.zip$",
     re.IGNORECASE,
 )
 # MaaTauriAndroid: maa_tauri_android-logs-1760000000000-00000000-...-0000.zip
